@@ -1,0 +1,806 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{geometry}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{tocloft}
+
+% Page geometry
+\geometry{margin=1in}
+
+% Colors for code listings
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.95,0.95,0.92}
+
+% Code listing style
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{magenta},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{black}
+}
+
+\lstset{style=mystyle}
+
+% Header and Footer
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\thepage}
+\lhead{Lzyumi API Technical Analysis}
+\rfoot{Page \thepage}
+
+% Title formatting
+\titleformat{\section}{\large\bfseries\uppercase}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{1em}{}
+
+% Hyperlink setup
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    filecolor=magenta,
+    urlcolor=cyan,
+    pdftitle={Lzyumi API Technical Analysis},
+    pdfauthor={Security Analysis Report}
+}
+
+% Document Info
+\title{\textbf{Lzyumi API Technical Analysis}\\[0.5em]
+\large Complete Extraction of Functions, Logic, and Architecture}
+\author{Automated Security Analysis}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+\noindent This document provides a comprehensive technical analysis of the Lzyumi API integration found in the \texttt{ecl-split-one} repository. The Lzyumi API is a third-party service used to fetch League of Legends China server player data. This report extracts all core functions, signature generation logic, HTTP client utilities, type definitions, and security considerations. The analysis covers the complete implementation including authentication mechanisms, data retrieval methods, and potential vulnerabilities inherent in the design.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Overview}
+
+The \textbf{Lzyumi API} is a third-party service for fetching League of Legends China server player data. The implementation consists of:
+\begin{itemize}
+    \item Signature generation algorithms (time-based MD5 hashing)
+    \item HTTP client utilities with timeout handling
+    \item Player profile lookup and identity verification
+    \item Match history and detailed statistics retrieval
+    \item Server configuration and helper utilities
+\end{itemize}
+
+\subsection{Base Configuration}
+
+The API operates on a configurable base URL with a default fallback:
+
+\begin{lstlisting}[language=JavaScript, caption={Base URL Configuration}]
+const defaultBaseUrl = process.env.LZYUMI_BASE_URL ?? 
+  "https://a.2025lol.top/lzyumi/lol/info";
+\end{lstlisting}
+
+\subsection{Supported China Servers}
+
+The system maintains a list of supported game servers:
+
+\begin{lstlisting}[language=JavaScript, caption={China Server List}]
+export const CHINA_SERVERS: ChinaServer[] = [
+  { id: 1, name: "艾欧尼亚" },      // Ionia
+  { id: 14, name: "黑色玫瑰" },       // Black Rose
+  { id: 31, name: "峡谷之巅" },       // Summit of the Canyon
+  { id: 30, name: "男爵领域" },       // Baron Domain
+  { id: 3, name: "祖安" },           // Zaun
+  { id: 4, name: "诺克萨斯" },        // Noxus
+  { id: 16, name: "恕瑞玛" },         // Shurima
+];
+\end{lstlisting}
+
+\section{Signature Generation Logic}
+
+The most critical component of the Lzyumi API integration is the signature generation algorithm. This time-based mechanism is required for all API requests.
+
+\subsection{Core Signature Function}
+
+\begin{lstlisting}[language=JavaScript, caption={Signature Generation Algorithm}]
+export function createLzyumiSignature(now = new Date()) {
+  // lzyumi validates signatures using China Standard Time (UTC+8).
+  // Vercel runs in UTC, so we must shift to UTC+8 before extracting time components.
+  const china = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+  const month = String(china.getUTCMonth() + 1);
+  const day = String(china.getUTCDate());
+  const hours = String(china.getUTCHours());
+  const minutes = String(china.getUTCMinutes());
+  const seconds = String(china.getUTCSeconds());
+  
+  const signSource = `dld${month.padStart(2, "0")}o${day.padStart(2, "0")}u${hours.padStart(2, "0")}d${minutes.padStart(2, "0")}o${seconds.padStart(2, "0")}dld`;
+
+  return {
+    lzyumiSign: createHash("md5").update(signSource).digest("hex"),
+    signStr: `${month}${day}${hours}${minutes}${seconds}${month.length * 3}${day.length * 3}${hours.length * 3}${minutes.length * 3}${seconds.length * 3}`,
+    signSource,
+  };
+}
+\end{lstlisting}
+
+\subsubsection{Algorithm Breakdown}
+
+\begin{enumerate}
+    \item \textbf{Timezone Conversion}: Converts current time to UTC+8 (China Standard Time)
+    \item \textbf{Component Extraction}: Extracts month, day, hours, minutes, seconds
+    \item \textbf{Source String Creation}: Creates formatted string: \texttt{dldMMoDDuHHdMMoSSdld}
+    \item \textbf{MD5 Hashing}: Generates MD5 hash of source string → \texttt{lzyumiSign}
+    \item \textbf{Signature String}: Concatenates time components + their lengths×3 → \texttt{signStr}
+\end{enumerate}
+
+\subsubsection{Example Calculation}
+
+For timestamp \textbf{2025-01-15 14:30:45 (UTC+8)}:
+\begin{itemize}
+    \item \texttt{signSource}: \texttt{dld01o15u14d30o45dld}
+    \item \texttt{lzyumiSign}: MD5(\texttt{dld01o15u14d30o45dld})
+    \item \texttt{signStr}: \texttt{011514304566666} (each component length × 3)
+\end{itemize}
+
+\section{Helper Functions}
+
+\subsection{Server Resolution}
+
+\begin{lstlisting}[language=JavaScript, caption={Server Lookup Helper}]
+export function getChinaServer(areaId?: number | null, fallbackName?: string | null) {
+  const server = CHINA_SERVERS.find((item) => item.id === areaId);
+  if (server) return server;
+  if (fallbackName) {
+    const byName = CHINA_SERVERS.find((item) => item.name === fallbackName);
+    if (byName) return byName;
+  }
+  return CHINA_SERVERS[0]; // Default to Ionia
+}
+\end{lstlisting}
+
+\subsection{Riot ID Normalization}
+
+\begin{lstlisting}[language=JavaScript, caption={Riot ID Normalization}]
+export function normalizeRiotId(riotName: string, riotTag: string) {
+  return `${riotName.trim()}#${riotTag.trim()}`.toLowerCase();
+}
+\end{lstlisting}
+
+\subsection{Identity Matching}
+
+\begin{lstlisting}[language=JavaScript, caption={Identity Verification}]
+export function isResolvedRiotIdMatch(
+  resolvedName: string | undefined,
+  riotName: string,
+  riotTag: string,
+) {
+  if (!resolvedName) return false;
+  return resolvedName.trim().toLowerCase() === normalizeRiotId(riotName, riotTag);
+}
+\end{lstlisting}
+
+\section{URL Construction}
+
+\subsection{Profile Lookup URL}
+
+\begin{lstlisting}[language=JavaScript, caption={Signed Profile Lookup URL}]
+function signedLookupUrl({
+  riotName,
+  areaId,
+  baseUrl = defaultBaseUrl,
+}: {
+  riotName: string;
+  areaId: number;
+  baseUrl?: string;
+}) {
+  const server = getChinaServer(areaId);
+  const { lzyumiSign, signStr } = createLzyumiSignature();
+  const params = [
+    `nickname=${encodeURIComponent(riotName.trim().replace(/#/g, "*~*~*"))}`,
+    "allCount=10",
+    `areaId=${server.id}`,
+    `areaName=${encodeURIComponent(server.name)}`,
+    "seleMe=1",
+    "filter=1",
+    "openId=",
+    `lzyumiSign=${lzyumiSign}`,
+    `signStr=${signStr}`,
+  ];
+  return `${baseUrl}?${params.join("&")}`;
+}
+\end{lstlisting}
+
+\subsection{Match Detail URL}
+
+\begin{lstlisting}[language=JavaScript, caption={Signed Match Detail URL}]
+function signedDetailUrl({
+  openId,
+  gameId,
+  areaId,
+  baseUrl = defaultBaseUrl,
+}: {
+  openId: string;
+  gameId: string;
+  areaId: number;
+  baseUrl?: string;
+}) {
+  const { lzyumiSign, signStr } = createLzyumiSignature();
+  const url = new URL(`${baseUrl}/findOrderDetailInfoAll`);
+  url.searchParams.set("openId", openId);
+  url.searchParams.set("gameId", gameId);
+  url.searchParams.set("areaId", String(areaId));
+  url.searchParams.set("lzyumiSign", lzyumiSign);
+  url.searchParams.set("signStr", signStr);
+  return url.toString();
+}
+\end{lstlisting}
+
+\section{HTTP Client Implementation}
+
+\begin{lstlisting}[language=JavaScript, caption={HTTP Client with Timeout}]
+async function lzyumiFetch<T>(url: string): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000); // 15s timeout
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      signal: controller.signal,
+      cache: "no-store",
+      headers: {
+        Accept: "application/json, text/plain, */*",
+        Referer: "https://a.2025lol.top/",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!response.ok) {
+    throw new Error(`Lzyumi request failed with HTTP ${response.status}`);
+  }
+
+  return (await response.json()) as T;
+}
+\end{lstlisting}
+
+\section{Public API Functions}
+
+\subsection{Player Profile Lookup}
+
+\begin{lstlisting}[language=JavaScript, caption={Profile Lookup Function}]
+export async function lookupLzyumiProfile({
+  riotName,
+  areaId,
+  baseUrl = defaultBaseUrl,
+}: {
+  riotName: string;
+  areaId: number;
+  baseUrl?: string;
+}) {
+  return lzyumiFetch<LzyumiLookupResponse>(
+    signedLookupUrl({ riotName, areaId, baseUrl }),
+  );
+}
+\end{lstlisting}
+
+\subsection{Identity Verification}
+
+\begin{lstlisting}[language=JavaScript, caption={Identity Verification Function}]
+export async function lookupLzyumiIdentity({
+  riotName,
+  riotTag,
+  areaId,
+  baseUrl = defaultBaseUrl,
+}: {
+  riotName: string;
+  riotTag: string;
+  areaId: number;
+  baseUrl?: string;
+}): Promise<LzyumiIdentityResult> {
+  const server = getChinaServer(areaId);
+  const lookupNames = Array.from(
+    new Set([riotName.trim(), `${riotName.trim()}#${riotTag.trim()}`]),
+  ).filter(Boolean);
+  let fallback: LzyumiIdentityResult | null = null;
+
+  for (const lookupName of lookupNames) {
+    const rawProfile = await lookupLzyumiProfile({ riotName: lookupName, areaId, baseUrl });
+    const resolvedName = rawProfile.battleInfo?.nameInfoNew;
+    const openId = rawProfile.battleInfo?.openId;
+
+    if (!rawProfile.battleInfo || !openId || !resolvedName) {
+      fallback ??= {
+        status: "not_found",
+        areaId: server.id,
+        areaName: server.name,
+        rawProfile,
+      };
+      continue;
+    }
+
+    if (!isResolvedRiotIdMatch(resolvedName, riotName, riotTag)) {
+      fallback ??= {
+        status: "mismatch",
+        resolvedName,
+        areaId: server.id,
+        areaName: server.name,
+        rawProfile,
+      };
+      continue;
+    }
+
+    return {
+      status: "matched",
+      openId,
+      resolvedName,
+      areaId: server.id,
+      areaName: server.name,
+      rawProfile,
+    };
+  }
+
+  return fallback!;
+}
+\end{lstlisting}
+
+\textbf{Return States:}
+\begin{itemize}
+    \item \texttt{\{ status: "matched", openId, resolvedName, areaId, areaName, rawProfile \}} - Success
+    \item \texttt{\{ status: "not\_found", ... \}} - Player not found
+    \item \texttt{\{ status: "mismatch", resolvedName, ... \}} - Found different player
+\end{itemize}
+
+\subsection{Ranked Match History}
+
+\begin{lstlisting}[language=JavaScript, caption={Ranked Games Retrieval}]
+export async function fetchLzyumiRankedGames({
+  riotName,
+  areaId,
+  baseUrl = defaultBaseUrl,
+}: {
+  riotName: string;
+  areaId: number;
+  baseUrl?: string;
+}): Promise<{ soloGames: LzyumiRecentMatch[]; flexGames: LzyumiRecentMatch[] }> {
+  const server = getChinaServer(areaId);
+
+  async function fetchFilter(filter: number) {
+    const { lzyumiSign, signStr } = createLzyumiSignature();
+    const params = [
+      `nickname=${encodeURIComponent(riotName.trim().replace(/#/g, "*~*~*"))}`,
+      "allCount=20",
+      `areaId=${server.id}`,
+      `areaName=${encodeURIComponent(server.name)}`,
+      "seleMe=1",
+      `filter=${filter}`,  // 2=Solo/Duo, 3=Flex
+      "openId=",
+      `lzyumiSign=${lzyumiSign}`,
+      `signStr=${signStr}`,
+    ];
+    const url = `${baseUrl}?${params.join("&")}`;
+    const res = await lzyumiFetch<LzyumiLookupResponse>(url);
+    return Array.isArray(res.data) ? res.data : [];
+  }
+
+  const [soloGames, flexGames] = await Promise.all([
+    fetchFilter(2), // Solo/Duo ranked
+    fetchFilter(3), // Flex ranked
+  ]);
+
+  return { soloGames, flexGames };
+}
+\end{lstlisting}
+
+\subsection{Recent Statistics}
+
+\begin{lstlisting}[language=JavaScript, caption={Recent Statistics Retrieval}]
+export async function fetchLzyumiRecentStat({
+  openId,
+  areaId,
+  baseUrl = defaultBaseUrl,
+}: {
+  openId: string;
+  areaId: number;
+  baseUrl?: string;
+}): Promise<LzyumiRecentStatResponse> {
+  const { lzyumiSign, signStr } = createLzyumiSignature();
+  const url = new URL(`${baseUrl}/getPlayerRecentStat`);
+  url.searchParams.set("openId", openId);
+  url.searchParams.set("areaId", String(areaId));
+  url.searchParams.set("lzyumiSign", lzyumiSign);
+  url.searchParams.set("signStr", signStr);
+  return lzyumiFetch<LzyumiRecentStatResponse>(url.toString());
+}
+\end{lstlisting}
+
+\subsection{Match Details}
+
+\begin{lstlisting}[language=JavaScript, caption={Match Detail Retrieval}]
+export async function fetchLzyumiMatchDetail({
+  openId,
+  gameId,
+  areaId,
+  baseUrl = defaultBaseUrl,
+}: {
+  openId: string;
+  gameId: string;
+  areaId: number;
+  baseUrl?: string;
+}) {
+  return lzyumiFetch<LzyumiDetailResponse>(
+    signedDetailUrl({ openId, gameId, areaId, baseUrl }),
+  );
+}
+\end{lstlisting}
+
+\subsection{Player Search in Match Details}
+
+\begin{lstlisting}[language=JavaScript, caption={Find Player by OpenID}]
+export function findPlayerInDetail(detail: LzyumiDetailResponse, openId: string) {
+  return detail.data?.wgBattleDetailInfo?.find((player) => player.openIdNow === openId) ?? null;
+}
+\end{lstlisting}
+
+\begin{lstlisting}[language=JavaScript, caption={Find Player by Riot ID}]
+export function findPlayerInDetailByRiotId(
+  detail: LzyumiDetailResponse,
+  riotName: string,
+  riotTag: string,
+) {
+  const target = normalizeRiotId(riotName, riotTag);
+  return (
+    detail.data?.wgBattleDetailInfo?.find((player) => {
+      const names = [player.nickNameStr, player.nickName]
+        .filter((value): value is string => typeof value === "string")
+        .map((value) => value.trim().toLowerCase());
+      return names.includes(target);
+    }) ?? null
+  );
+}
+\end{lstlisting}
+
+\subsection{Recent Match Helper}
+
+\begin{lstlisting}[language=JavaScript, caption={Get Most Recent Match}]
+export function firstRecentGame(profile: LzyumiLookupResponse) {
+  return profile.data?.find((match) => typeof match.gameId === "string" && match.gameId) ?? null;
+}
+\end{lstlisting}
+
+\subsection{OpenID Recovery from Ranked Games}
+
+\begin{lstlisting}[language=JavaScript, caption={Recover OpenID from Match History}]
+export async function recoverLzyumiPlayersFromRankedGames({
+  riotName,
+  riotTag,
+  areaId,
+  rankedGames,
+  baseUrl = defaultBaseUrl,
+}: {
+  riotName: string;
+  riotTag: string;
+  areaId: number;
+  rankedGames: { soloGames?: LzyumiRecentMatch[]; flexGames?: LzyumiRecentMatch[] };
+  baseUrl?: string;
+}) {
+  const recovered: LzyumiRecoveredPlayer[] = [];
+  const candidates: Array<{ queue: "solo" | "flex"; games: LzyumiRecentMatch[] }> = [
+    { queue: "solo", games: rankedGames.soloGames ?? [] },
+    { queue: "flex", games: rankedGames.flexGames ?? [] },
+  ];
+
+  for (const { queue, games } of candidates) {
+    for (const game of games.slice(0, 4)) {
+      if (!game.gameId) continue;
+
+      const detail = await fetchLzyumiMatchDetail({
+        openId: "",
+        gameId: game.gameId,
+        areaId,
+        baseUrl,
+      });
+      const player = findPlayerInDetailByRiotId(detail, riotName, riotTag);
+      const openId = player?.openIdNow;
+
+      if (!player || !openId) continue;
+
+      recovered.push({
+        openId,
+        queue,
+        game,
+        player,
+        rank: parseDuanweiInfo(player.duanweiInfo, queue),
+      });
+      break;
+    }
+  }
+
+  return recovered;
+}
+\end{lstlisting}
+
+\subsection{Latest Match with Details}
+
+\begin{lstlisting}[language=JavaScript, caption={Fetch Latest Complete Match}]
+export async function fetchLatestLzyumiMatch({
+  riotName,
+  areaId,
+  baseUrl = defaultBaseUrl,
+}: {
+  riotName: string;
+  areaId: number;
+  baseUrl?: string;
+}) {
+  const profile = await lookupLzyumiProfile({ riotName, areaId, baseUrl });
+  const openId = profile.battleInfo?.openId;
+  const recentMatch = firstRecentGame(profile);
+
+  if (!openId || !recentMatch?.gameId) {
+    return {
+      status: "not_found" as const,
+      profile,
+      recentMatch,
+      detail: null,
+      player: null,
+    };
+  }
+
+  const detail = await fetchLzyumiMatchDetail({
+    openId,
+    gameId: recentMatch.gameId,
+    areaId,
+    baseUrl,
+  });
+
+  return {
+    status: "found" as const,
+    profile,
+    recentMatch,
+    detail,
+    player: findPlayerInDetail(detail, openId),
+  };
+}
+\end{lstlisting}
+
+\section{API Endpoint: /api/lzyumi-sign}
+
+This endpoint generates signed URLs for \textbf{client-side} use to bypass server IP blocks:
+
+\begin{lstlisting}[language=JavaScript, caption={Client-Side URL Generation Endpoint}]
+export async function GET(req: NextRequest) {
+  const { searchParams } = req.nextUrl;
+  const type = searchParams.get("type") ?? "info";
+  const areaId = parseInt(searchParams.get("areaId") ?? "1", 10);
+  const server = getChinaServer(areaId);
+  const { lzyumiSign, signStr } = createLzyumiSignature();
+
+  if (type === "detail") {
+    const openId = searchParams.get("openId") ?? "";
+    const gameId = searchParams.get("gameId") ?? "";
+    if (!openId || !gameId) {
+      return NextResponse.json({ error: "openId and gameId required for detail" }, { status: 400 });
+    }
+    const url = new URL(`${LZYUMI_BASE}/findOrderDetailInfoAll`);
+    url.searchParams.set("openId", openId);
+    url.searchParams.set("gameId", gameId);
+    url.searchParams.set("areaId", String(server.id));
+    url.searchParams.set("lzyumiSign", lzyumiSign);
+    url.searchParams.set("signStr", signStr);
+    return NextResponse.json({ url: url.toString() });
+  }
+
+  // Default: info / profile lookup
+  const nickname = searchParams.get("nickname") ?? "";
+  const allCount = searchParams.get("allCount") ?? "10";
+  const filter = searchParams.get("filter") ?? "1";
+  if (!nickname) {
+    return NextResponse.json({ error: "nickname required" }, { status: 400 });
+  }
+  const encodedNick = encodeURIComponent(nickname.replace(/#/g, "*~*~*"));
+  const url =
+    `${LZYUMI_BASE}/info?nickname=${encodedNick}&allCount=${allCount}` +
+    `&areaId=${server.id}&areaName=${encodeURIComponent(server.name)}` +
+    `&seleMe=1&filter=${filter}&openId=&lzyumiSign=${lzyumiSign}&signStr=${signStr}`;
+  return NextResponse.json({ url });
+}
+\end{lstlisting}
+
+\section{Type Definitions}
+
+\subsection{Player Detail}
+
+\begin{lstlisting}[language=JavaScript, caption={Player Detail Type}]
+export type LzyumiPlayerDetail = {
+  scoreInfo?: string;
+  scoreInfoNum?: number;
+  detailChampionId?: string;
+  nickName?: string;
+  nickNameStr?: string;
+  duanweiInfo?: string;      // Rank info (e.g., "Gold IV 75 points")
+  wasSvp?: string;
+  wasMvp?: string;
+  win?: string;
+  goldEarned?: number;
+  totalDamageDealt?: number;
+  teamId?: string;
+  translateAreaId?: number;
+  position?: string;
+  openIdNow?: string;
+  echartsMap?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+\end{lstlisting}
+
+\subsection{Team Statistics}
+
+\begin{lstlisting}[language=JavaScript, caption={Team Stats Type}]
+export type LzyumiTeamDetail = {
+  teamId?: string;
+  win?: string;
+  totalKills?: number;
+  totalDeaths?: number;
+  totalAssists?: number;
+  totalGoldEarned?: number;
+  totalTurretsKilled?: number;
+  totalDragonKills?: number;
+  totalBaronKills?: number;
+  isSurrender?: number;
+  [key: string]: unknown;
+};
+\end{lstlisting}
+
+\subsection{Recent Match}
+
+\begin{lstlisting}[language=JavaScript, caption={Recent Match Type}]
+export type LzyumiRecentMatch = {
+  gameId?: string;
+  title?: string;
+  titleTime?: string;
+  isWin?: number;
+  [key: string]: unknown;
+};
+\end{lstlisting}
+
+\subsection{Profile Lookup Response}
+
+\begin{lstlisting}[language=JavaScript, caption={Profile Response Type}]
+export type LzyumiLookupResponse = {
+  code?: number | string;
+  message?: string;
+  publicInfo?: string;
+  onlineInfo?: string | null;
+  battleInfo?: {
+    nameInfoNew?: string;
+    openId?: string;
+    areaId?: number;
+    level?: number;
+    praise?: number;
+    seasonInfoMap?: unknown;
+    mapOneInfoList?: unknown;   // Rank info
+    [key: string]: unknown;
+  } | null;
+  data?: LzyumiRecentMatch[] | null;
+  [key: string]: unknown;
+};
+\end{lstlisting}
+
+\subsection{Match Detail Response}
+
+\begin{lstlisting}[language=JavaScript, caption={Match Detail Response Type}]
+export type LzyumiDetailResponse = {
+  code?: number | string;
+  message?: string;
+  data?: {
+    gameType?: string;
+    gameMode?: string;
+    wgBattleDetailInfo?: LzyumiPlayerDetail[];
+    teamDetails?: LzyumiTeamDetail[];
+    [key: string]: unknown;
+  } | null;
+  [key: string]: unknown;
+};
+\end{lstlisting}
+
+\subsection{Recent Statistics Response}
+
+\begin{lstlisting}[language=JavaScript, caption={Statistics Response Type}]
+export type LzyumiRecentStatResponse = {
+  code?: number | string;
+  message?: string;
+  data?: {
+    recentState?: {
+      kda?: number;
+      win_times?: number;
+      play_times?: number;
+      kill_30days?: number;
+      death_30days?: number;
+      assist_30days?: number;
+      last_game_time?: string;
+      common_position?: Array<{ Key: string; Value: number }>;
+      common_use_champions?: Array<{ key: number; value: number }>;
+      [key: string]: unknown;
+    };
+    gameCareer?: {
+      total_mvp_times?: number;
+      total_svp_times?: number;
+      total_triple_kills?: number;
+      total_quadra_kills?: number;
+      total_penta_kills?: number;
+      total_kills?: number;
+      total_assists?: number;
+      kda?: number;
+      [key: string]: unknown;
+    };
+    commonPositionInfo?: Array<{ Key: string; Value: number; rate: number }>;
+    [key: string]: unknown;
+  } | null;
+  [key: string]: unknown;
+};
+\end{lstlisting}
+
+\section{Security Analysis}
+
+\subsection{Critical Observations}
+
+\begin{enumerate}
+    \item \textbf{Public Signature Algorithm}: The signature algorithm is explicitly documented as "public knowledge", allowing anyone to forge requests.
+    
+    \item \textbf{Weak Cryptographic Hash}: Uses MD5, which is cryptographically broken and unsuitable for security purposes.
+    
+    \item \textbf{Time-Based Predictability}: Signatures are entirely predictable if the attacker knows the current time in UTC+8.
+    
+    \item \textbf{No Rate Limiting}: The API implementation lacks any rate limiting mechanisms, making it susceptible to abuse and DDoS attacks.
+    
+    \item \textbf{Client-Side URL Generation}: The \texttt{/api/lzyumi-sign} endpoint exposes signature logic to browsers, enabling clients to make unlimited direct requests to the third-party API.
+    
+    \item \textbf{Missing Input Validation}: Limited sanitization of user-provided parameters (nickname, openId, gameId) could lead to injection attacks.
+    
+    \item \textbf{No Authentication}: The endpoint requires no authentication, allowing unrestricted access to signature generation.
+\end{enumerate}
+
+\subsection{Potential Attack Vectors}
+
+\begin{itemize}
+    \item \textbf{API Abuse}: Attackers can generate unlimited signed requests to scrape data or overwhelm the third-party service.
+    \item \textbf{Data Scraping}: Automated bots can harvest player data without restrictions.
+    \item \textbf{IP Blocking Evasion}: The client-side URL generation was designed to bypass server IP blocks, but this also enables malicious actors.
+    \item \textbf{Signature Replay}: While time-based, signatures could potentially be replayed within the same second.
+\end{itemize}
+
+\section{Conclusion}
+
+The Lzyumi API integration provides comprehensive functionality for accessing League of Legends China server data. However, the implementation relies on a weak, publicly-documented signature mechanism that offers minimal security. The time-based MD5 hashing approach is fundamentally insecure and should not be relied upon for protecting sensitive operations.
+
+Key recommendations:
+\begin{enumerate}
+    \item Implement server-side rate limiting for all API endpoints
+    \item Add authentication requirements for signature generation
+    \item Consider caching signatures to reduce computational overhead
+    \item Monitor API usage patterns for anomalous behavior
+    \item Implement input validation and sanitization for all user-provided parameters
+    \item Log all API requests for security auditing
+\end{enumerate}
+
+\end{document}
